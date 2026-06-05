@@ -5,6 +5,7 @@ const WebSocket = require("ws");
 const Queue = require("./queue.js");
 const data = require("./questions.json");
 const { randomInt } = require("crypto");
+const { searchGenius, getSong } = require("./api.js");
 
 const app = express();
 const port = 3001;
@@ -143,55 +144,90 @@ const HandleReady = (data) => {
   // activeMatches[matchId]["questions"].push(question);
 };
 
-const HandleAnswer = (data) => {
-  const playerId = data.playerId;
-  const matchId = data.matchId;
-  const option_index = data.option_index;
+const HandleQuery = async (data) => {
+  const player_id = data.playerId;
+  const query_string = data.query_string;
+  const socket = activeSockets.get(player_id);
+  if (socket == undefined) {
+    console.log(`cannot find socket for player ${player_id}`);
+    return;
+  }
 
-  const match = activeMatches[matchId];
+  // console.log(`searching for ${query_string}`);
+  const hits = await searchGenius(query_string);
+  console.log(`got ${hits.length} hits searching for "${query_string}"`);
 
-  if (playerId !== match.players[match.turn % 2].id) {
+  // get rid of unneccessary info
+  const results = hits.map((hit, idx) => {
+    const artists = hit.result.primary_artists.map((artist, idx) => {
+      return {
+        name: artist.name,
+        id: artist.id,
+      };
+    });
+    return {
+      title: hit.result.title,
+      artists: artists,
+      release_year: hit.result.release_date_components?.year,
+      id: hit.result.id,
+    };
+  });
+
+  const msg = {
+    status: "query",
+    hits: results,
+  };
+
+  console.log("sending response");
+  socket.send(JSON.stringify(msg));
+};
+
+const HandleAnswer = async (data) => {
+  const player_id = data.playerId;
+  const match_id = data.matchId;
+  const song_id = data.songId;
+
+  const match = activeMatches[match_id];
+
+  if (player_id !== match.players[match.turn % 2].id) {
     console.log(`recieved response from wrong player for turn ${match.turn}`);
     return;
   }
 
-  // const opponent_index = player_index === 0 ? 1 : 0;
-  // const players = match["players"];
-  // players[player_index].ready = true;
-  // match.current_answers[player_index] = option_index;
-
-  // if (players[opponent_index].ready == true) {
-  //   // both players have answered and the question is complete
-  //   // check the responses of the questions
-  //   const correct_answer =
-  //     match.questions[match.questions.length - 1].answer_index;
-  //   if (match.current_answers[player_index] === correct_answer) {
-  //     players[player_index].score += 1;
-  //   }
-  //   if (match.current_answers[opponent_index] === correct_answer) {
-  //     players[opponent_index].score += 1;
-  //   }
-  //   // reset the ready flags
-  //   players[player_index].ready = false;
-  //   players[opponent_index].ready = false;
-
-  //   // send a new question
-  //   SendRandomQuestion(matchId);
-  // } else {
-  //   // other player has not answered
-  //   // send to opponent that an answer has occured
-  //   players[opponent_index].socket.send(
-  //     JSON.stringify({ status: "opponent_answer" }),
-  //   );
-  // }
-
   console.log(data);
-  // look at current last elem in the answer_chain
-  // see if current answer matches in producer, artist, release year
+
+  // get data on the prev song in the chain
+  const prev_song = match.answer_chain[match.answer_chain.length - 1];
+  if (song_id === prev_song.id) {
+    // return some sort of invalid response here
+    return;
+  }
+
+  // get data for the answered song
+  const guess_song = getSong(song_id);
+
+  if (
+    guess_song.artist.id !== prev_song.artist.id ||
+    guess_song.release_year !== prev_song.release_year
+  ) {
+    // no valid connections
+    return;
+  } else if (
+    guess_song.artist.id === prev_song.artist.id &&
+    guess_song.release_year === prev_song.release_year
+  ) {
+    // both are connections, mark both
+  } else if (guess_song.artist.id === prev_song.artist.id) {
+    // only artist is connection
+  } else if (guess_song.release_year === prev_song.release_year) {
+    // only release year is connection
+  }
+
+  // valid connection
 
   // for now just send same thing to both players
   // players[opponent_index].socket.send(JSON.stringify({}));
-  SendRandomQuestion(matchId);
+  SendRandomQuestion(match_id);
 };
 
 app.use(
@@ -220,6 +256,9 @@ wss.on("connection", (ws, req) => {
           break;
         case "answer":
           HandleAnswer(data);
+          break;
+        case "query":
+          HandleQuery(data);
           break;
       }
       console.log(`recieved from client ${data.type}`);
